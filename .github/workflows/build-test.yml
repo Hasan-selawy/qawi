@@ -62,8 +62,31 @@ jobs:
           node-version: "24"
       - name: Verify exported Spring contract
         run: node scripts/export-openapi.mjs --check
+      - name: Install PostgreSQL 16 client tools matching the service
+        run: |
+          set -euo pipefail
+          echo "Default runner client:"
+          pg_dump --version || true
+          psql -X -qAt -c "SHOW server_version;"
+          sudo apt-get update
+          if ! apt-cache show postgresql-client-16 >/dev/null 2>&1; then
+            sudo apt-get install -y curl ca-certificates postgresql-common
+            sudo install -d /usr/share/postgresql-common/pgdg
+            sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+              -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            . /etc/os-release
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+              | sudo tee /etc/apt/sources.list.d/pgdg.list
+            sudo apt-get update
+          fi
+          sudo apt-get install -y postgresql-client-16
+          test -x /usr/lib/postgresql/16/bin/pg_dump
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Rehearse backup and restore into a new disposable database
         run: |
+          pg_dump --version
+          pg_restore --version
           python scripts/database-backup.py backup --output "$RUNNER_TEMP/qawi_ci.dump"
           python scripts/database-backup.py drill --archive "$RUNNER_TEMP/qawi_ci.dump" --target-db qawi_drill_ci
           PGDATABASE=qawi_drill_ci python scripts/phase2-smoke.py --start-app qawi-backend/target/qawi-1.0.0.jar

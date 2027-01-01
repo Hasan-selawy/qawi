@@ -33,10 +33,41 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def client_major_version():
+    version = run("pg_dump", "--version")
+    match = re.search(r"(\d+)(?:\.\d+)?", version)
+    if not match:
+        raise ValueError(f"Could not parse pg_dump version from: {version}")
+    return int(match.group(1))
+
+
+def server_major_version(database):
+    version_num = run(
+        "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "--dbname", database,
+        input_text="SHOW server_version_num;",
+    )
+    if not version_num.isdigit():
+        raise ValueError(f"Could not parse PostgreSQL server version from: {version_num}")
+    return int(version_num) // 10000
+
+
+def require_matching_client(database):
+    # Newer pg_dump/pg_restore write SET transaction_timeout, which servers before
+    # PostgreSQL 17 reject. Keep dump and restore on the server's major version.
+    client = client_major_version()
+    server = server_major_version(database)
+    if client != server:
+        raise ValueError(
+            f"PostgreSQL client tools are version {client}, but the server is version {server}. "
+            "Use client tools from the same major version as the database."
+        )
+
+
 def backup(output):
     source = os.environ.get("PGDATABASE", "")
     if not re.fullmatch(r"[A-Za-z0-9_]+", source):
         raise ValueError("Set PGDATABASE to a database name, not a connection URI")
+    require_matching_client(source)
     output = output.resolve()
     manifest = Path(str(output) + ".manifest.json")
     if output.exists() or manifest.exists():
@@ -66,6 +97,7 @@ def drill(archive, target):
         raise ValueError("Drill target must be a NEW qawi_drill_* database, different from the source")
     # createdb fails if the database exists. Never use --clean, --create, DROP, or a live target.
     run("createdb", "--", target)
+    require_matching_client(target)
     run("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-privileges",
         "--dbname", target, str(archive))
     restored = counts(target)
